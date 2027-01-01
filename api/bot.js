@@ -85,7 +85,7 @@ async function askAI(question, previous) {
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     console.error("Gemini error:", r.status, JSON.stringify(data));
-    return "AI አሁን መመለስ አልቻለም። ትንሽ ቆይተው ይሞክሩ።";
+    return `AI ስህተት (${r.status}): ${data?.error?.message || "unknown"}`;
   }
 
   const answer = data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("");
@@ -172,3 +172,9 @@ export default async function handler(req, res) {
 
   return res.status(200).send("ok");
 }
+```[cite: 2]
+
+### የምትከተለው ፈጣን እርምጃ
+* በ GitHub ውስጥ `api/bot.js` ን በዚህ ሙሉ ኮድ ተክተህ **Commit** አድርግ[cite: 2, 3]።
+* Vercel በራሱ ካላደሰው በ **Deployments -> Redeploy** አድርግ[cite: 4]።
+* በ Telegram `@DireMoti_bot` ላይ `/ask atm` ላክና የሚወጣውን `AI ስህተት (...)` መልዕክት አሳየኝ[cite: 1, 2, 13]።
