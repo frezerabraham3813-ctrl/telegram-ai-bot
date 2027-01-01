@@ -2,6 +2,16 @@
 
 const list = (v) => (v || "").split(",").map((s) => s.trim()).filter(Boolean);
 
+function splitMessage(text, limit = 4000) {
+  const clean = String(text || "").trim();
+  if (!clean) return ["መልስ ማዘጋጀት አልቻልኩም።"];
+  const chunks = [];
+  for (let i = 0; i < clean.length; i += limit) {
+    chunks.push(clean.slice(i, i + limit));
+  }
+  return chunks;
+}
+
 async function send(chatId, text, replyTo) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) {
@@ -9,18 +19,28 @@ async function send(chatId, text, replyTo) {
     return;
   }
 
-  const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const parts = splitMessage(text);
+  for (let i = 0; i < parts.length; i++) {
+    const payload = {
       chat_id: chatId,
-      text: String(text || "").slice(0, 4000),
-      reply_parameters: { message_id: replyTo, allow_sending_without_reply: true },
-    }),
-  });
+      text: parts[i],
+    };
+    if (i === 0 && replyTo) {
+      payload.reply_parameters = {
+        message_id: replyTo,
+        allow_sending_without_reply: true,
+      };
+    }
 
-  if (!r.ok) {
-    console.error("Telegram sendMessage failed:", r.status, await r.text());
+    const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (!r.ok) {
+      console.error("Telegram sendMessage failed:", r.status, await r.text());
+    }
   }
 }
 
@@ -30,7 +50,9 @@ async function askAI(question, previous) {
     return "GEMINI_API_KEY በ Vercel ላይ አልተዋቀረም።";
   }
 
+  // >>> ቦታ 1 (አማራጭ): የሚፈልጉትን Gemini model በ Vercel Env Var (GEMINI_MODEL) ወይም እዚህ ይቀይሩ
   const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+
   const contents = [];
   if (previous) {
     contents.push({ role: "user", parts: [{ text: previous }] });
@@ -48,9 +70,12 @@ async function askAI(question, previous) {
       },
       body: JSON.stringify({
         system_instruction: {
-          parts: [{
-            text: "You are a helpful assistant for a technical work team. Answer briefly and clearly, in plain text, in the language of the question (Amharic or English). If unsure, say so.",
-          }],
+          parts: [
+            {
+              // >>> ቦታ 2 (አማራጭ): የቡድኑን ባህሪ ወይም መመሪያ እዚህ ያስተካክሉ
+              text: "You are a helpful assistant for a technical work team. Answer briefly and clearly, in plain text, in the language of the question (Amharic or English). If unsure, say so.",
+            },
+          ],
         },
         contents,
       }),
@@ -80,7 +105,16 @@ export default async function handler(req, res) {
     return res.status(401).send("Unauthorized");
   }
 
-  const msg = req.body?.message;
+  let body = req.body;
+  if (typeof body === "string") {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return res.status(400).send("Invalid JSON");
+    }
+  }
+
+  const msg = body?.message;
   if (!msg?.text || !msg.from) return res.status(200).send("ok");
 
   try {
@@ -102,6 +136,7 @@ export default async function handler(req, res) {
       if (isPrivate) {
         await send(
           chatId,
+          // >>> ቦታ 3 (አማራጭ): የሰላምታ መልዕክት እዚህ ይቀይሩ
           "ሰላም! ጥያቄዎን በቀጥታ ይጻፉ ወይም /id ብለው ID ይመልከቱ።",
           msg.message_id
         );
