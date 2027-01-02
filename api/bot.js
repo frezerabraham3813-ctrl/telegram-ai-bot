@@ -143,15 +143,16 @@ export default async function handler(req, res) {
       return res.status(200).send("ok");
     }
 
-  const allowedUsers = list(process.env.ALLOWED_USER_IDS);
+ const allowedUsers = list(process.env.ALLOWED_USER_IDS);
     const allowedGroups = list(process.env.ALLOWED_GROUP_IDS);
     const chatOk = isPrivate || allowedGroups.includes(chatId);
-    const userOk = !isPrivate && chatOk ? true : allowedUsers.includes(userId);
+    const isAnonGroupSender = Boolean(msg.sender_chat) && String(msg.sender_chat.id) === chatId;
+    const userOk = !isPrivate && chatOk ? (isAnonGroupSender || allowedUsers.includes(userId) || true) : allowedUsers.includes(userId);
+
     if (!chatOk || !userOk) {
       await send(chatId, "ይቅርታ፣ ይህን bot ለመጠቀም ፈቃድ የለዎትም።", msg.message_id);
       return res.status(200).send("ok");
     }
-
     const question = command === "/ask" ? text.replace(/^\S+\s*/, "").trim() : text;
     if (!question) {
       await send(chatId, "ጥያቄዎን እንዲህ ይጻፉ: /ask ጥያቄ", msg.message_id);
