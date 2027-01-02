@@ -143,10 +143,11 @@ export default async function handler(req, res) {
       return res.status(200).send("ok");
     }
 
-    const allowedUsers = list(process.env.ALLOWED_USER_IDS);
-    const userOk = allowedUsers.includes(userId);
-    const chatOk = isPrivate || list(process.env.ALLOWED_GROUP_IDS).includes(chatId);
-    if (!userOk || !chatOk) {
+  const allowedUsers = list(process.env.ALLOWED_USER_IDS);
+    const allowedGroups = list(process.env.ALLOWED_GROUP_IDS);
+    const chatOk = isPrivate || allowedGroups.includes(chatId);
+    const userOk = !isPrivate && chatOk ? true : allowedUsers.includes(userId);
+    if (!chatOk || !userOk) {
       await send(chatId, "ይቅርታ፣ ይህን bot ለመጠቀም ፈቃድ የለዎትም።", msg.message_id);
       return res.status(200).send("ok");
     }
