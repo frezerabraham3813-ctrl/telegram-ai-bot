@@ -1,5 +1,3 @@
-// Telegram AI bot for Vercel. Put this file at: api/bot.js
-
 const list = (v) => (v || "").split(",").map((s) => s.trim()).filter(Boolean);
 
 function splitMessage(text, limit = 4000) {
@@ -50,8 +48,7 @@ async function askAI(question, previous) {
     return "GEMINI_API_KEY በ Vercel ላይ አልተዋቀረም።";
   }
 
-  // >>> ቦታ 1 (አማራጭ): የሚፈልጉትን Gemini model በ Vercel Env Var (GEMINI_MODEL) ወይም እዚህ ይቀይሩ
-  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash-lite";
 
   const contents = [];
   if (previous) {
@@ -72,7 +69,6 @@ async function askAI(question, previous) {
         system_instruction: {
           parts: [
             {
-              // >>> ቦታ 2 (አማራጭ): የቡድኑን ባህሪ ወይም መመሪያ እዚህ ያስተካክሉ
               text: "You are a helpful assistant for a technical work team. Answer briefly and clearly, in plain text, in the language of the question (Amharic or English). If unsure, say so.",
             },
           ],
@@ -85,7 +81,7 @@ async function askAI(question, previous) {
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     console.error("Gemini error:", r.status, JSON.stringify(data));
-    return "AI አሁን መመለስ አልቻለም። ትንሽ ቆይተው ይሞክሩ።";
+    return `AI ስህተት (${r.status}): ${data?.error?.message || "unknown"}`;
   }
 
   const answer = data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("");
@@ -136,7 +132,6 @@ export default async function handler(req, res) {
       if (isPrivate) {
         await send(
           chatId,
-          // >>> ቦታ 3 (አማራጭ): የሰላምታ መልዕክት እዚህ ይቀይሩ
           "ሰላም! ጥያቄዎን በቀጥታ ይጻፉ ወይም /id ብለው ID ይመልከቱ።",
           msg.message_id
         );
@@ -144,7 +139,6 @@ export default async function handler(req, res) {
       return res.status(200).send("ok");
     }
 
-    // Ignore normal group chatter
     if (!(command === "/ask" || repliedToBot || (isPrivate && !text.startsWith("/")))) {
       return res.status(200).send("ok");
     }
