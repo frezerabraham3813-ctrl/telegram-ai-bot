@@ -45,7 +45,7 @@ async function saveToSheet(chatId, sender, text) {
   }
 }
 
-async function getHistoryFromSheet(chatId, limit = 60) {
+async function getHistoryFromSheet(chatId, limit = 50) {
   const url = process.env.GOOGLE_SHEET_WEBHOOK_URL;
   if (!url) return "";
   try {
@@ -61,7 +61,83 @@ async function getHistoryFromSheet(chatId, limit = 60) {
   }
 }
 
-async function askAI(question, previous, groupHistory) {
+async function downloadTelegramPhoto(token, photos) {
+  if (!Array.isArray(photos) || photos.length === 0) return null;
+  const best = photos[photos.length - 1];
+
+  const fileRes = await fetch(
+    `https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(best.file_id)}`
+  );
+  const fileData = await fileRes.json().catch(() => ({}));
+  const filePath = fileData?.result?.file_path;
+  if (!fileRes.ok || !filePath) return null;
+
+  const imgRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
+  if (!imgRes.ok) return null;
+
+  const buf = Buffer.from(await imgRes.arrayBuffer());
+  const mimeType = imgRes.headers.get("content-type") || "image/jpeg";
+  return {
+    base64: buf.toString("base64"),
+    mimeType,
+  };
+}
+
+async function readScreenshotWithGemini(image, caption) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || !image) return caption ? `[Caption]: ${caption}` : "";
+
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash-lite";
+  const prompt = [
+    "Extract all visible text, numbers, error codes, statuses, and key details from this screenshot accurately in plain text.",
+    caption ? `User caption: ${caption}` : "",
+    "Keep it concise and structured so it can be searched later.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const r = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: prompt },
+              {
+                inline_data: {
+                  mime_type: image.mimeType,
+                  data: image.base64,
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    }
+  );
+
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    console.error("Gemini OCR error:", r.status, JSON.stringify(data));
+    return caption ? `[Photo + Caption]: ${caption}` : "[Photo: OCR failed/rate-limited]";
+  }
+
+  const extracted =
+    data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim() || "";
+  if (caption && extracted) {
+    return `[Screenshot] Caption: ${caption} | Extracted: ${extracted}`;
+  }
+  return extracted ? `[Screenshot]: ${extracted}` : `[Photo Caption]: ${caption || ""}`.trim();
+}
+
+async function askAI(question, previous, groupHistory, attachedImage) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return "GEMINI_API_KEY በ Vercel ላይ አልተዋቀረም።";
 
@@ -72,13 +148,23 @@ async function askAI(question, previous, groupHistory) {
     contents.push({ role: "user", parts: [{ text: previous }] });
     contents.push({ role: "model", parts: [{ text: "ተረድቻለሁ።" }] });
   }
-  contents.push({ role: "user", parts: [{ text: question }] });
+
+  const userParts = [{ text: question }];
+  if (attachedImage) {
+    userParts.push({
+      inline_data: {
+        mime_type: attachedImage.mimeType,
+        data: attachedImage.base64,
+      },
+    });
+  }
+  contents.push({ role: "user", parts: userParts });
 
   const systemPrompt = [
     "You are a helpful assistant for a technical work team (Moti Engineering Dire Dawa District).",
     "Answer briefly and clearly in plain text in the language of the question (Amharic or English).",
-    "Below are the recent messages logged from this Telegram group. Use them whenever the user asks about group discussions, reports, cases, or what someone said.",
-    groupHistory ? `\n--- GROUP MESSAGE LOGS ---\n${groupHistory}\n--- END LOGS ---` : ""
+    "Use the group message logs below (including extracted screenshot texts) whenever answering about reports, cases, error codes, or past discussions.",
+    groupHistory ? `\n--- GROUP MESSAGE LOGS ---\n${groupHistory}\n--- END LOGS ---` : "",
   ].join("\n");
 
   const r = await fetch(
@@ -102,7 +188,10 @@ async function askAI(question, previous, groupHistory) {
     return `AI ስህተት (${r.status}): ${data?.error?.message || "unknown"}`;
   }
 
-  return data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "መልስ ማዘጋጀት አልቻልኩም።";
+  return (
+    data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") ||
+    "መልስ ማዘጋጀት አልቻልኩም።"
+  );
 }
 
 export default async function handler(req, res) {
@@ -128,14 +217,21 @@ export default async function handler(req, res) {
   }
 
   const msg = body?.message;
-  if (!msg?.text || !msg.from) return res.status(200).send("ok");
+  if (!msg?.from) return res.status(200).send("ok");
 
   try {
     const userId = String(msg.from.id);
     const chatId = String(msg.chat.id);
-    const text = msg.text.trim();
+    const text = (msg.text || "").trim();
+    const caption = (msg.caption || "").trim();
+    const hasPhoto = Array.isArray(msg.photo) && msg.photo.length > 0;
+    const effectiveText = text || caption;
+
+    if (!effectiveText && !hasPhoto) return res.status(200).send("ok");
+
     const command = text.split(/\s+/)[0].split("@")[0].toLowerCase();
-    const senderName = msg.sender_chat?.title || msg.from.first_name || msg.from.username || "Member";
+    const senderName =
+      msg.sender_chat?.title || msg.from.first_name || msg.from.username || "Member";
 
     if (command === "/id") {
       await send(chatId, `User ID: ${userId}\nChat ID: ${chatId}`, msg.message_id);
@@ -147,9 +243,19 @@ export default async function handler(req, res) {
     const allowedGroups = list(process.env.ALLOWED_GROUP_IDS);
     const chatOk = isPrivate || allowedGroups.includes(chatId);
 
-    // በተፈቀደው ግሩፕ ውስጥ የሚጻፍ ማንኛውንም መደበኛ መልዕክት (ከ / ኮማንድ ውጭ) Google Sheet ላይ መዝግብ
+    let downloadedImage = null;
+    if (hasPhoto && chatOk) {
+      downloadedImage = await downloadTelegramPhoto(token, msg.photo);
+    }
+
+    // በተፈቀደው ግሩፕ ውስጥ የሚላክ መደበኛ ጽሑፍ ወይም screenshot (+ caption) ወደ Google Sheet መዝግብ
     if (!isPrivate && chatOk && !text.startsWith("/")) {
-      await saveToSheet(chatId, senderName, text);
+      if (hasPhoto && downloadedImage) {
+        const loggedText = await readScreenshotWithGemini(downloadedImage, caption);
+        if (loggedText) await saveToSheet(chatId, senderName, loggedText);
+      } else if (effectiveText) {
+        await saveToSheet(chatId, senderName, effectiveText);
+      }
     }
 
     const botId = token.split(":")[0];
@@ -157,31 +263,45 @@ export default async function handler(req, res) {
 
     if (command === "/start" || command === "/help") {
       if (isPrivate) {
-        await send(chatId, "ሰላም! ጥያቄዎን በቀጥታ ይጻፉ ወይም /id ብለው ID ይመልከቱ።", msg.message_id);
+        await send(
+          chatId,
+          "ሰላም! ጥያቄዎን በቀጥታ ይጻፉ፣ screenshot ይላኩ ወይም /id ብለው ID ይመልከቱ።",
+          msg.message_id
+        );
       }
       return res.status(200).send("ok");
     }
 
-    if (!(command === "/ask" || repliedToBot || (isPrivate && !text.startsWith("/")))) {
+    const isAskWithPhoto = hasPhoto && caption.toLowerCase().startsWith("/ask");
+    if (
+      !(
+        command === "/ask" ||
+        isAskWithPhoto ||
+        repliedToBot ||
+        (isPrivate && !text.startsWith("/"))
+      )
+    ) {
       return res.status(200).send("ok");
     }
 
-    const isAnonGroupSender = Boolean(msg.sender_chat) && String(msg.sender_chat.id) === chatId;
     const userOk = !isPrivate && chatOk ? true : allowedUsers.includes(userId);
     if (!chatOk || !userOk) {
       await send(chatId, "ይቅርታ፣ ይህን bot ለመጠቀም ፈቃድ የለዎትም።", msg.message_id);
       return res.status(200).send("ok");
     }
 
-    const question = command === "/ask" ? text.replace(/^\S+\s*/, "").trim() : text;
-    if (!question) {
-      await send(chatId, "ጥያቄዎን እንዲህ ይጻፉ: /ask ጥያቄ", msg.message_id);
-      return res.status(200).send("ok");
-    }
+    const sourceForQuestion = isAskWithPhoto ? caption : effectiveText;
+    const question =
+      command === "/ask" || isAskWithPhoto
+        ? sourceForQuestion.replace(/^\S+\s*/, "").trim() || "ይህን screenshot አብራራ።"
+        : sourceForQuestion;
 
-    const groupHistory = !isPrivate ? await getHistoryFromSheet(chatId, 60) : "";
-    const previous = repliedToBot ? msg.reply_to_message?.text : null;
-    const reply = await askAI(question, previous, groupHistory);
+    const groupHistory = !isPrivate ? await getHistoryFromSheet(chatId, 50) : "";
+    const previous = repliedToBot
+      ? msg.reply_to_message?.text || msg.reply_to_message?.caption || null
+      : null;
+
+    const reply = await askAI(question, previous, groupHistory, downloadedImage);
     await send(chatId, reply, msg.message_id);
   } catch (e) {
     console.error("Handler error:", e);
